@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Moto X3M Lite</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #1e88e5; font-family: -apple-system, Helvetica, Arial, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud { position: absolute; top: 10px; left: 0; width: 100%; text-align: center; color: #fff; font-weight: bold; font-size: 20px; text-shadow: 1px 1px 3px rgba(0,0,0,0.6); pointer-events: none; }
+  #controls { position: absolute; bottom: 12px; left: 0; width: 100%; display: flex; justify-content: space-between; padding: 0 14px; pointer-events: none; }
+  .pad-group { display: flex; gap: 10px; pointer-events: auto; }
+  .btn {
+    width: 64px; height: 64px; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.25); border: 2px solid rgba(255, 255, 255, 0.7);
+    color: #fff; font-size: 13px; font-weight: bold;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 3px 6px rgba(0,0,0,0.3);
+  }
+  .btn:active, .btn.active { background: rgba(255, 152, 0, 0.75); transform: scale(0.94); }
+  #overlay {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    background: rgba(0,0,0,0.65); color: #fff; display: none;
+    flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  }
+  #overlay h1 { font-size: 32px; color: #ffeb3b; margin-bottom: 10px; }
+  #overlay p { font-size: 18px; margin-bottom: 20px; }
+  #restartBtn { padding: 12px 28px; font-size: 18px; font-weight: bold; border: none; border-radius: 8px; background: #ff9800; color: #fff; }
+</style>
+</head>
+<body>
+
+<div id="hud">Time: <span id="timer">0.0</span>s | Flips: <span id="flips">0</span></div>
+<canvas id="game"></canvas>
+
+<div id="controls">
+  <div class="pad-group">
+    <div class="btn" id="btnLeft">BACK<br>FLIP</div>
+    <div class="btn" id="btnRight">FRONT<br>FLIP</div>
+  </div>
+  <div class="pad-group">
+    <div class="btn" id="btnBrake">BRAKE</div>
+    <div class="btn" id="btnGas">GAS</div>
+  </div>
+</div>
+
+<div id="overlay">
+  <h1 id="statusTitle">CRASHED!</h1>
+  <p id="statusSub">Tap below to try again</p>
+  <button id="restartBtn">PLAY AGAIN</button>
+</div>
+
+<script>
+(function() {
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var timerEl = document.getElementById('timer');
+  var flipsEl = document.getElementById('flips');
+  var overlay = document.getElementById('overlay');
+  var statusTitle = document.getElementById('statusTitle');
+  var statusSub = document.getElementById('statusSub');
+  var restartBtn = document.getElementById('restartBtn');
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // Input state
+  var input = { gas: false, brake: false, left: false, right: false };
+
+  function bindBtn(id, key) {
+    var el = document.getElementById(id);
+    function onStart(e) { e.preventDefault(); input[key] = true; el.classList.add('active'); }
+    function onEnd(e) { e.preventDefault(); input[key] = false; el.classList.remove('active'); }
+    el.addEventListener('touchstart', onStart, false);
+    el.addEventListener('touchend', onEnd, false);
+    el.addEventListener('touchcancel', onEnd, false);
+    el.addEventListener('mousedown', onStart, false);
+    el.addEventListener('mouseup', onEnd, false);
+    el.addEventListener('mouseleave', onEnd, false);
+  }
+  bindBtn('btnGas', 'gas');
+  bindBtn('btnBrake', 'brake');
+  bindBtn('btnLeft', 'left');
+  bindBtn('btnRight', 'right');
+
+  // Keyboard support for desktop testing
+  window.addEventListener('keydown', function(e) {
+    if (e.keyCode === 38 || e.keyCode === 87) input.gas = true;
+    if (e.keyCode === 40 || e.keyCode === 83) input.brake = true;
+    if (e.keyCode === 37 || e.keyCode === 65) input.left = true;
+    if (e.keyCode === 39 || e.keyCode === 68) input.right = true;
+  });
+  window.addEventListener('keyup', function(e) {
+    if (e.keyCode === 38 || e.keyCode === 87) input.gas = false;
+    if (e.keyCode === 40 || e.keyCode === 83) input.brake = false;
+    if (e.keyCode === 37 || e.keyCode === 65) input.left = false;
+    if (e.keyCode === 39 || e.keyCode === 68) input.right = false;
+  });
+
+  // Track geometry (x, y)
+  var track = [
+    {x: -200, y: 220}, {x: 0, y: 220}, {x: 380, y: 220},
+    {x: 620, y: 120},  // Ramp 1
+    {x: 820, y: 270},  // Dip
+    {x: 1180, y: 270},
+    {x: 1450, y: 110}, // Big stunt ramp
+    {x: 1850, y: 260}, // Landing
+    {x: 2250, y: 260},
+    {x: 2520, y: 90},  // High ramp
+    {x: 2950, y: 240},
+    {x: 3550, y: 240}  // Finish
+  ];
+
+  // Hazards (explosive barrels) & Finish line
+  var hazards = [
+    {x: 1050, y: 270, r: 16},
+    {x: 2120, y: 260, r: 16}
+  ];
+  var finishX = 3350;
+
+  var bike, gameOver, timeElapsed, flipCount, airRotation, lastTime;
+
+  function resetGame() {
+    bike = {
+      x: 140, y: 160,
+      vx: 0, vy: 0,
+      angle: 0, vAngle: 0,
+      wheelAngle: 0,
+      grounded: false
+    };
+    gameOver = false;
+    timeElapsed = 0;
+    flipCount = 0;
+    airRotation = 0;
+    lastTime = Date.now();
+    overlay.style.display = 'none';
+  }
+
+  restartBtn.addEventListener('click', resetGame);
+  restartBtn.addEventListener('touchstart', function(e) { e.preventDefault(); resetGame(); });
+
+  function getGroundAt(x) {
+    for (var i = 0; i < track.length - 1; i++) {
+      var p1 = track[i], p2 = track[i + 1];
+      if (x >= p1.x && x <= p2.x) {
+        var t = (x - p1.x) / (p2.x - p1.x);
+        var y = p1.y + t * (p2.y - p1.y);
+        var slope = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        return { y: y, slope: slope };
+      }
+    }
+    return { y: 9999, slope: 0 };
+  }
+
+  function endGame(title, sub) {
+    gameOver = true;
+    statusTitle.textContent = title;
+    statusSub.textContent = sub;
+    overlay.style.display = 'flex';
+  }
+
+  function update(dt) {
+    if (gameOver) return;
+
+    timeElapsed += dt;
+    timerEl.textContent = Math.max(0, timeElapsed).toFixed(1);
+    flipsEl.textContent = flipCount;
+
+    // Gravity
+    bike.vy += 680 * dt;
+
+    // Wheel positions
+    var cos = Math.cos(bike.angle);
+    var sin = Math.sin(bike.angle);
+    var wheelOffset = 26;
+    var wheelRadius = 13;
+
+    var rearX = bike.x - cos * wheelOffset;
+    var rearY = bike.y - sin * wheelOffset + 12;
+    var frontX = bike.x + cos * wheelOffset;
+    var frontY = bike.y + sin * wheelOffset + 12;
+
+    var gRear = getGroundAt(rearX);
+    var gFront = getGroundAt(frontX);
+
+    var rearOnGround = (rearY + wheelRadius >= gRear.y && rearY - 25 <= gRear.y);
+    var frontOnGround = (frontY + wheelRadius >= gFront.y && frontY - 25 <= gFront.y);
+    bike.grounded = rearOnGround || frontOnGround;
+
+    // Acceleration & Braking
+    if (bike.grounded) {
+      var avgSlope = (rearOnGround && frontOnGround) ? Math.atan2(gFront.y - gRear.y, frontX - rearX) : (rearOnGround ? gRear.slope : gFront.slope);
+      if (input.gas) {
+        bike.vx += Math.cos(avgSlope) * 620 * dt;
+        bike.vy += Math.sin(avgSlope) * 620 * dt;
+      }
+      if (input.brake) {
+        bike.vx *= Math.pow(0.08, dt);
+      }
+      // Rolling friction & max speed cap
+      bike.vx *= Math.pow(0.65, dt);
+      if (bike.vx > 540) bike.vx = 540;
+      if (bike.vx < -220) bike.vx = -220;
+
+      // Align chassis smoothly to terrain slope when both wheels touch
+      if (rearOnGround && frontOnGround) {
+        var diff = avgSlope - bike.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        bike.angle += diff * 14 * dt;
+        bike.vAngle *= 0.5;
+      }
+      airRotation = 0;
+    } else {
+      // Air resistance
+      bike.vx *= Math.pow(0.95, dt);
+    }
+
+    // Mid-air flips & wheelies
+    var torque = bike.grounded ? 5.5 : 8.5;
+    if (input.left) bike.vAngle -= torque * dt;
+    if (input.right) bike.vAngle += torque * dt;
+    if (!input.left && !input.right) bike.vAngle *= Math.pow(0.15, dt);
+
+    bike.vAngle = Math.max(-6.5, Math.min(6.5, bike.vAngle));
+    bike.angle += bike.vAngle * dt;
+
+    // Count 360-degree flips in mid-air (-0.5s bonus per flip!)
+    if (!bike.grounded) {
+      airRotation += bike.vAngle * dt;
+      if (Math.abs(airRotation) >= Math.PI * 1.85) {
+        flipCount++;
+        timeElapsed = Math.max(0, timeElapsed - 0.5);
+        airRotation = 0;
+      }
+    }
+
+    // Move bike
+    bike.x += bike.vx * dt;
+    bike.y += bike.vy * dt;
+    bike.wheelAngle += (bike.vx * dt) / wheelRadius;
+
+    // Ground collision resolution
+    rearX = bike.x - Math.cos(bike.angle) * wheelOffset;
+    rearY = bike.y - Math.sin(bike.angle) * wheelOffset + 12;
+    frontX = bike.x + Math.cos(bike.angle) * wheelOffset;
+    frontY = bike.y + Math.sin(bike.angle) * wheelOffset + 12;
+
+    gRear = getGroundAt(rearX);
+    gFront = getGroundAt(frontX);
+
+    if (rearY + wheelRadius > gRear.y && rearY - 30 < gRear.y) {
+      bike.y -= (rearY + wheelRadius - gRear.y);
+      if (bike.vy > 0) bike.vy = 0;
+    }
+    if (frontY + wheelRadius > gFront.y && frontY - 30 < gFront.y) {
+      bike.y -= (frontY + wheelRadius - gFront.y);
+      if (bike.vy > 0) bike.vy = 0;
+    }
+
+    // Check Rider Head Collision (Crash!)
+    var headX = bike.x - Math.sin(bike.angle) * -24;
+    var headY = bike.y + Math.cos(bike.angle) * -24;
+    var gHead = getGroundAt(headX);
+    if (headY + 8 >= gHead.y || bike.y > 700) {
+      endGame('WIPEOUT!', 'Your rider crashed! Tap to try again.');
+      return;
+    }
+
+    // Check Hazard Collision
+    for (var i = 0; i < hazards.length; i++) {
+      var h = hazards[i];
+      var dx = bike.x - h.x;
+      var dy = (bike.y + 8) - (h.y - h.r);
+      if (dx * dx + dy * dy < (28 + h.r) * (28 + h.r)) {
+        endGame('BOOM!', 'You hit an explosive barrel!');
+        return;
+      }
+    }
+
+    // Check Finish Line
+    if (bike.x >= finishX) {
+      endGame('FINISH!', 'Time: ' + timeElapsed.toFixed(1) + 's (' + flipCount + ' Flips)');
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Camera offset
+    var camX = bike.x - canvas.width * 0.32;
+    var camY = bike.y - canvas.height * 0.55;
+
+    ctx.save();
+    ctx.translate(-camX, -camY);
+
+    // Draw Terrain Fill
+    ctx.beginPath();
+    ctx.moveTo(track[0].x, track[0].y);
+    for (var i = 1; i < track.length; i++) {
+      ctx.lineTo(track[i].x, track[i].y);
+    }
+    ctx.lineTo(track[track.length - 1].x, 1200);
+    ctx.lineTo(track[0].x, 1200);
+    ctx.closePath();
+    ctx.fillStyle = '#5d4037';
+    ctx.fill();
+
+    // Draw Grass Top Layer
+    ctx.beginPath();
+    ctx.moveTo(track[0].x, track[0].y);
+    for (var j = 1; j < track.length; j++) {
+      ctx.lineTo(track[j].x, track[j].y);
+    }
+    ctx.strokeStyle = '#66bb6a';
+    ctx.lineWidth = 8;
+    ctx.stroke();
+
+    // Draw Hazards (Red Explosive Barrels)
+    for (var k = 0; k < hazards.length; k++) {
+      var h = hazards[k];
+      ctx.fillStyle = '#e53935';
+      ctx.fillRect(h.x - 12, h.y - 32, 24, 32);
+      ctx.fillStyle = '#ffeb3b';
+      ctx.fillRect(h.x - 12, h.y - 20, 24, 6);
+    }
+
+    // Draw Finish Line Flag
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(finishX, 110, 6, 130);
+    ctx.fillStyle = '#ffeb3b';
+    ctx.fillRect(finishX + 6, 110, 45, 28);
+
+    // Draw Dirt Bike & Rider
+    ctx.save();
+    ctx.translate(bike.x, bike.y);
+    ctx.rotate(bike.angle);
+
+    // Rider body & helmet
+    ctx.strokeStyle = '#212121';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(-4, -2);
+    ctx.lineTo(-8, -18);
+    ctx.lineTo(10, -12);
+    ctx.stroke();
+
+    // Helmet
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(-8, -24, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ff5722';
+    ctx.fillRect(-5, -26, 6, 4); // Visor
+
+    // Bike Chassis
+    ctx.fillStyle = '#ff9800';
+    ctx.beginPath();
+    ctx.moveTo(-24, 4);
+    ctx.lineTo(-6, -8);
+    ctx.lineTo(18, -6);
+    ctx.lineTo(26, 6);
+    ctx.closePath();
+    ctx.fill();
+
+    // Wheels
+    drawWheel(-26, 12, 13, bike.wheelAngle);
+    drawWheel(26, 12, 13, bike.wheelAngle);
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawWheel(x, y, r, rot) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.fillStyle = '#212121';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#9e9e9e';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-r + 3, 0); ctx.lineTo(r - 3, 0);
+    ctx.moveTo(0, -r + 3); ctx.lineTo(0, r - 3);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function loop() {
+    var now = Date.now();
+    var dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    update(dt);
+    draw();
+    window.requestAnimationFrame(loop);
+  }
+
+  resetGame();
+  loop();
+})();
+</script>
+</body>
+</html>
